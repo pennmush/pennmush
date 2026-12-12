@@ -27,6 +27,7 @@ Minor changes
 * cJSON updated to 1.7.17 [SW]
 * PCRE updated to 10.43 [SW]
 * New `--version` option to the netmush binary to display the version and exit. [SW]
+* Adding a `@wait` no longer walks the wait queue to find its place. Patch by cameronurnes.
 
 Fixes
 -----

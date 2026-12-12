@@ -27,6 +27,7 @@ Minor changes
 * cJSON updated to 1.7.17 [SW]
 * PCRE updated to 10.43 [SW]
 * New `--version` option to the netmush binary to display the version and exit. [SW]
+* Queueing a command no longer runs two SQL statements to keep count of the object's queue entries. Patch by cameronurnes.
 
 Fixes
 -----

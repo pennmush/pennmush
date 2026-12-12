@@ -180,18 +180,26 @@ struct slab_page_list {
   struct slab_page_list *next;
 };
 
-/** A struct that represents one page's worth of objects */
+/** A struct that represents one page's worth of objects.
+ * Objects are handed out from the free list first, and otherwise from
+ * the part of the page that has never been used, which starts at object
+ * number carved. A new page is not touched beyond this header until its
+ * objects are used.
+ */
 struct slab_page {
-  int nalloced;           /**< Number of objects allocated from this page */
-  int nfree;              /**< Number of objects on this page's free list */
-  void *last_obj;         /**< Pointer to last object in page. */
-  struct slab_page *next; /**< Pointer to next allocated page */
-  struct slab_page *prev; /**< Pointer to previous allocated page */
+  struct slab_page_list
+    *freelist; /**< Pointer to list of objects freed back to the page */
   struct slab_page *avail_next; /**< Next page with free objects */
   struct slab_page *avail_prev; /**< Previous page with free objects */
-  struct slab_page_list
-    *freelist; /**< Pointer to list of unallocated objects */
+  uint16_t nalloced; /**< Number of objects allocated from this page */
+  uint16_t carved;   /**< Number of objects ever handed out from this page,
+                        so the first never used object */
 };
+
+/* The header used to be 32 bytes, which a 40 byte object needs to fit
+   101 to a 4k page. Keep it there. */
+typedef char slab_page_header_size_check[sizeof(struct slab_page) <= 32 ? 1
+                                                                        : -1];
 
 /** Struct for a slab allocator */
 struct slab {
@@ -207,25 +215,31 @@ struct slab {
                               only allocated page. */
   int hintless_threshold;  /**< See documentation for
                               SLAB_HINTLESS_THRESHOLD option */
-  struct slab_page *slabs; /**< Pointer to the head of the list of
-                              allocated pages. */
   struct slab_page *avail; /**< Head of the list of pages that have at
                               least one free object. */
   uintptr_t page_mask;     /**< Mask that turns the address of an object
                               into the address of its page. */
   bool aligned;            /**< True as long as every page is aligned on
-                              a multiple of the page size and is in
-                              page_table, which lets the page of an object
-                              be found by masking its address instead of
-                              searching. */
+                              a multiple of the page size, which lets the
+                              page of an object be found by masking its
+                              address and looking it up in page_table
+                              instead of searching. */
   int page_shift;          /**< log2 of the page size */
-  uintptr_t *page_table;   /**< Hash table of the addresses of this slab's
-                              pages, open addressing with linear probing.
-                              0 marks an empty slot. A masked address is
-                              only used as a page once it is found here. */
+  uintptr_t *page_table;   /**< Hash table of the addresses of all of this
+                              slab's pages, open addressing with linear
+                              probing. 0 marks an empty slot. A masked
+                              address is only used as a page once it is
+                              found here. It is also the list of pages for
+                              anything that has to visit every page. */
   size_t page_table_size;  /**< Number of slots, 0 or a power of two */
   size_t page_table_count; /**< Number of pages in page_table */
 };
+
+/** Turn on to fill objects that were never used before with 0xA5 when
+ * they are handed out, in place of zeroing them, to catch code that
+ * expects every object from a slab to be zeroed. An object that was
+ * freed and is handed out again is never zeroed. */
+/* #define SLAB_POISON */
 
 /** Create a new slab allocator.
  * \param name The name of the allocator
@@ -240,18 +254,19 @@ slab_create(const char *name, size_t item_size)
   size_t pgsize, offset;
 
   sl = malloc(sizeof(struct slab));
+  if (!sl)
+    return NULL;
   pgsize = mush_getpagesize();
-  offset = sizeof(struct slab_page);
   /* Start the objects 16-byte aligned */
-  offset += sizeof(struct slab_page) % 16;
+  offset = (sizeof(struct slab_page) + 15) & ~(size_t) 15;
   sl->data_offset = offset;
   mush_strncpy(sl->name, name, 64);
   sl->fill_strategy = 1;
   sl->keep_last_empty = 0;
   sl->hintless_threshold = 0;
-  sl->slabs = NULL;
   sl->avail = NULL;
-  sl->page_mask = ~((uintptr_t) pgsize - 1);
+  /* The page size is a power of two, so this clears the offset bits */
+  sl->page_mask = -(uintptr_t) pgsize;
   sl->aligned = true;
   for (sl->page_shift = 0; ((size_t) 1 << sl->page_shift) < pgsize;
        sl->page_shift++)
@@ -261,10 +276,13 @@ slab_create(const char *name, size_t item_size)
   sl->page_table_count = 0;
   if (item_size < sizeof(void *))
     item_size = sizeof(void *);
-  /* Align objects after the first with the size of a pointer */
-  item_size += item_size % sizeof(void *);
+  /* Round up to a multiple of the size of a pointer, so objects after the
+     first are aligned for one */
+  item_size = (item_size + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
   sl->item_size = item_size;
   sl->items_per_page = (pgsize - offset) / item_size;
+  if (sl->items_per_page > UINT16_MAX)
+    sl->items_per_page = UINT16_MAX;
 
   if (item_size >= (pgsize - offset)) {
     do_rawlog(LT_TRACE,
@@ -307,6 +325,13 @@ slab_set_opt(slab *sl, enum slab_options opt,
     /* Unknown option */
     break;
   }
+}
+
+/** Number of objects a page can still hand out. */
+static int
+slab_page_nfree(const struct slab *sl, const struct slab_page *sp)
+{
+  return sl->items_per_page - sp->nalloced;
 }
 
 /** Add a page to the head of a slab's list of pages with free objects.
@@ -360,23 +385,9 @@ slab_page_known(const struct slab *sl, uintptr_t addr)
   return false;
 }
 
-/** Stop finding pages by address. Used when a page isn't aligned or the
- * page table can't grow; the slab searches its page list from then on.
- */
-static void
-slab_stop_aligned(struct slab *sl)
-{
-  sl->aligned = false;
-  free(sl->page_table);
-  sl->page_table = NULL;
-  sl->page_table_size = 0;
-  sl->page_table_count = 0;
-}
-
 /** Add a page to a slab's page table, growing it to keep it at most
  * half full.
- * 
-eturn false if memory for the table couldn't be allocated.
+ * \return false if memory for the table couldn't be allocated.
  */
 static bool
 slab_page_register(struct slab *sl, uintptr_t addr)
@@ -441,6 +452,7 @@ slab_page_unregister(struct slab *sl, uintptr_t addr)
 }
 
 /** Allocate a new page and link it into the allocator's lists of pages.
+ * Only the page's header is written.
  * \param sl Allocator to create the page for.
  * \return new page, or NULL
  */
@@ -449,60 +461,50 @@ slab_alloc_page(struct slab *sl)
 {
   struct slab_page *sp;
   uint8_t *page = NULL;
-  int n;
   int pgsize;
 
   pgsize = mush_getpagesize();
 
 #ifdef HAVE_POSIX_MEMALIGN
-  /* Used to use valloc() here, but on some systems, memory returned by
-     valloc() can't be passed to free(). Those same systems probably won't have
-     posix_memalign. Deal.
-   */
-  n = posix_memalign((void **) &page, pgsize, pgsize);
-  if (n != 0) {
-    do_rawlog(LT_ERR, "Unable to allocate %d bytes via posix_memalign: %s",
-              pgsize, strerror(n));
-    page = malloc(pgsize);
+  {
+    /* Used to use valloc() here, but on some systems, memory returned by
+       valloc() can't be passed to free(). Those same systems probably won't
+       have posix_memalign. Deal.
+     */
+    int n = posix_memalign((void **) &page, pgsize, pgsize);
+    if (n != 0) {
+      do_rawlog(LT_ERR, "Unable to allocate %d bytes via posix_memalign: %s",
+                pgsize, strerror(n));
+      page = malloc(pgsize);
+    }
   }
 #else
   page = malloc(pgsize);
 #endif
   if (!page)
     return NULL;
-  if (sl->aligned && (((uintptr_t) page & ~sl->page_mask) ||
-                      !slab_page_register(sl, (uintptr_t) page))) {
-    /* Not aligned on a page boundary, or no memory to remember it, so
-       objects can no longer be mapped to their page by address. Fall
-       back to searching the page list. */
-    slab_stop_aligned(sl);
+  if (!slab_page_register(sl, (uintptr_t) page)) {
+    free(page);
+    return NULL;
   }
-  memset(page, 0, pgsize);
+  if ((uintptr_t) page & ~sl->page_mask) {
+    /* Not aligned on a page boundary, so objects can no longer be mapped
+       to their page by address. Fall back to searching the pages. */
+    sl->aligned = false;
+  }
 
   sp = (struct slab_page *) page;
-  sp->nfree = sl->items_per_page;
   sp->nalloced = 0;
+  sp->carved = 0;
   sp->freelist = NULL;
-  page = page + sl->data_offset;
-  for (n = 0; n < sl->items_per_page; n++) {
-    struct slab_page_list *item = (struct slab_page_list *) page;
-    page += sl->item_size;
-    item->next = sp->freelist;
-    sp->freelist = item;
-  }
-  sp->last_obj = sp->freelist;
-  sp->prev = NULL;
-  sp->next = sl->slabs;
-  if (sl->slabs)
-    sl->slabs->prev = sp;
-  sl->slabs = sp;
   slab_avail_push(sl, sp);
 #ifdef SLAB_DEBUG
   do_rawlog(LT_TRACE,
             "Allocating page starting at %p for slab(%s).\n\tFirst "
-            "object allocated at %p, last object at %p",
-            (void *) sp, sl->name, (void *) (sp + sl->data_offset),
-            sp->last_obj);
+            "object at %p, last object at %p",
+            (void *) sp, sl->name, (void *) (page + sl->data_offset),
+            (void *) (page + sl->data_offset +
+                      (sl->items_per_page - 1) * sl->item_size));
 #endif
 
   return sp;
@@ -521,17 +523,49 @@ slab_alloc_obj(struct slab *sl, struct slab_page *where)
   if (!where)
     return NULL;
 
-  obj = where->freelist;
-  if (obj == NULL)
+  if (where->freelist) {
+    obj = where->freelist;
+    where->freelist = obj->next;
+  } else if (where->carved < sl->items_per_page) {
+    obj = (struct slab_page_list *) ((uint8_t *) where + sl->data_offset +
+                                     where->carved * sl->item_size);
+    where->carved += 1;
+    /* A new page used to be zeroed as a whole. Zero each object as it is
+       first handed out instead, so callers see what they always saw. */
+#ifdef SLAB_POISON
+    memset(obj, 0xA5, sl->item_size);
+#else
+    memset(obj, 0, sl->item_size);
+#endif
+  } else
     return NULL;
 
-  where->freelist = obj->next;
   where->nalloced += 1;
-  where->nfree -= 1;
-  if (where->nfree == 0)
+  if (where->nalloced == sl->items_per_page)
     slab_avail_remove(sl, where);
 
   return obj;
+}
+
+/** Is a pointer one of the objects a page has handed out?
+ * \param sl the allocator the page belongs to.
+ * \param page the page.
+ * \param obj the pointer.
+ * \return true if obj is the start of an object of the page that has
+ * been handed out at least once.
+ */
+static bool
+slab_obj_on_page(const struct slab *sl, const struct slab_page *page,
+                 const void *obj)
+{
+  uintptr_t first = (uintptr_t) page + sl->data_offset;
+  uintptr_t off;
+
+  if ((uintptr_t) obj < first)
+    return false;
+  off = (uintptr_t) obj - first;
+  return off < (uintptr_t) page->carved * sl->item_size &&
+         off % sl->item_size == 0;
 }
 
 /** Find the page an object was allocated from.
@@ -543,6 +577,7 @@ static struct slab_page *
 slab_find_page(const struct slab *sl, const void *obj)
 {
   struct slab_page *page;
+  size_t i;
 
   if (sl->aligned) {
     /* Every page of the slab is in page_table, so if the masked address
@@ -552,14 +587,16 @@ slab_find_page(const struct slab *sl, const void *obj)
     if (!slab_page_known(sl, addr))
       return NULL;
     page = (struct slab_page *) addr;
-    if (obj > (const void *) page && obj <= (const void *) page->last_obj)
-      return page;
-    return NULL;
+    return slab_obj_on_page(sl, page, obj) ? page : NULL;
   }
 
-  for (page = sl->slabs; page; page = page->next) {
-    if (obj > (const void *) page && obj <= (const void *) page->last_obj)
-      return page;
+  for (i = 0; i < sl->page_table_size; i++) {
+    uintptr_t addr = sl->page_table[i];
+    if (addr && (uintptr_t) obj > addr &&
+        (uintptr_t) obj < addr + (uintptr_t) (~sl->page_mask + 1)) {
+      page = (struct slab_page *) addr;
+      return slab_obj_on_page(sl, page, obj) ? page : NULL;
+    }
   }
   return NULL;
 }
@@ -585,7 +622,7 @@ slab_malloc(slab *sl, const void *hint)
        searching needed. */
     if (hint) {
       struct slab_page *page = slab_find_page(sl, hint);
-      if (page && page->nfree > 0)
+      if (page && slab_page_nfree(sl, page) > 0)
         return slab_alloc_obj(sl, page);
     }
     if (sl->avail)
@@ -598,15 +635,16 @@ slab_malloc(slab *sl, const void *hint)
     struct slab_page *page, *best = NULL;
     int best_free = INT_MAX;
     for (page = sl->avail; page; page = page->avail_next) {
-      if (page->nfree > sl->hintless_threshold && sl->fill_strategy)
+      int nfree = slab_page_nfree(sl, page);
+      if (nfree > sl->hintless_threshold && sl->fill_strategy)
         /* First fit */
         return slab_alloc_obj(sl, page);
-      else if (page->nfree > sl->hintless_threshold) {
+      else if (nfree > sl->hintless_threshold) {
         /* Best fit */
-        if (page->nfree < best_free) {
-          best_free = page->nfree;
+        if (nfree < best_free) {
+          best_free = nfree;
           best = page;
-          if (best->nfree == sl->hintless_threshold + 1)
+          if (nfree == sl->hintless_threshold + 1)
             break;
         }
       }
@@ -619,30 +657,17 @@ slab_malloc(slab *sl, const void *hint)
     return slab_alloc_obj(sl, slab_alloc_page(sl));
   } else {
     /* Okay. We have a hint for where to allocate the object. Find the
-       page the hint is on. */
+       page the hint is on. Use it if there's space, otherwise find a
+       page the normal way. */
     struct slab_page *page = slab_find_page(sl, hint);
-    if (page) {
-      /* If there's space, use this page, otherwise, if using
-         first-fit, use the first page with room if using best-fit,
-         see if the next or previous page has room, otherwise,
-         normal best-fit match */
-      if (page->nfree > 0)
-        return slab_alloc_obj(sl, page);
-      if (sl->fill_strategy)
-        return slab_malloc(sl, NULL);
-      else if (page->next && page->next->nfree > 0)
-        return slab_alloc_obj(sl, page->next);
-      else if (page->prev && page->prev->nfree > 0)
-        return slab_alloc_obj(sl, page->prev);
-      else
-        return slab_malloc(sl, NULL);
-    }
-/* This should never be reached, but handle it anyways. */
+    if (page && slab_page_nfree(sl, page) > 0)
+      return slab_alloc_obj(sl, page);
 #ifdef SLAB_DEBUG
-    do_rawlog(LT_TRACE, "page hint %p not found in slab(%s)", (void *) hint,
-              sl->name);
+    if (!page)
+      do_rawlog(LT_TRACE, "page hint %p not found in slab(%s)", (void *) hint,
+                sl->name);
 #endif
-    return slab_alloc_obj(sl, slab_alloc_page(sl));
+    return slab_malloc(sl, NULL);
   }
   return NULL;
 }
@@ -682,39 +707,32 @@ slab_free(slab *sl, void *obj)
           "Attempt to free already free object %p from page %p of slab(%s)",
           (void *) item, (void *) page, sl->name);
   }
+  assert(page->nalloced > 0 && page->nalloced <= page->carved &&
+         page->carved <= sl->items_per_page);
 #endif
   item->next = page->freelist;
   page->freelist = item;
   page->nalloced -= 1;
-  page->nfree += 1;
-#ifdef SLAB_DEBUG
-  assert(page->nalloced >= 0 && page->nalloced <= sl->items_per_page);
-  assert(page->nfree >= 0 && page->nfree <= sl->items_per_page);
-#endif
-  if (page->nfree == 1)
+  if (page->nalloced == sl->items_per_page - 1)
     slab_avail_push(sl, page); /* Was full, now has room again */
 
   if (page->nalloced == 0) {
     /* Empty page. Free it. */
 
-    /* Unless it's the only allocated page and we want to keep it */
-    if (sl->keep_last_empty && page == sl->slabs && !page->next)
+    /* Unless it's the only allocated page and we want to keep it. Then
+       it starts over as if new. */
+    if (sl->keep_last_empty && sl->page_table_count == 1) {
+      page->freelist = NULL;
+      page->carved = 0;
       return;
+    }
 
     slab_avail_remove(sl, page);
-    if (page->prev)
-      page->prev->next = page->next;
-    else
-      sl->slabs = page->next;
-    if (page->next)
-      page->next->prev = page->prev;
-
+    slab_page_unregister(sl, (uintptr_t) page);
 #ifdef SLAB_DEBUG
     do_rawlog(LT_TRACE, "Freeing empty page %p of slab(%s)", (void *) page,
               sl->name);
 #endif
-    if (sl->aligned)
-      slab_page_unregister(sl, (uintptr_t) page);
     free(page);
   }
 }
@@ -727,10 +745,11 @@ slab_free(slab *sl, void *obj)
 void
 slab_destroy(slab *sl)
 {
-  struct slab_page *page, *next;
-  for (page = sl->slabs; page; page = next) {
-    next = page->next;
-    free(page);
+  size_t i;
+
+  for (i = 0; i < sl->page_table_size; i++) {
+    if (sl->page_table[i])
+      free((void *) sl->page_table[i]);
   }
   free(sl->page_table);
   free(sl);
@@ -742,7 +761,7 @@ slab_destroy(slab *sl)
 void
 slab_describe(const slab *sl, struct slab_stats *stats)
 {
-  const struct slab_page *page;
+  size_t i;
 
   if (!sl)
     return;
@@ -755,11 +774,16 @@ slab_describe(const slab *sl, struct slab_stats *stats)
   stats->min_fill = INT_MAX;
   stats->max_fill = 0;
 
-  for (page = sl->slabs; page; page = page->next) {
+  for (i = 0; i < sl->page_table_size; i++) {
+    const struct slab_page *page;
     double p;
+
+    if (!sl->page_table[i])
+      continue;
+    page = (const struct slab_page *) sl->page_table[i];
     stats->page_count++;
     stats->allocated += page->nalloced;
-    stats->freed += page->nfree;
+    stats->freed += slab_page_nfree(sl, page);
     if (page->nalloced > stats->max_fill)
       stats->max_fill = page->nalloced;
     if (page->nalloced < stats->min_fill)
@@ -795,69 +819,206 @@ mush_getpagesize(void)
 #endif
 }
 
-/** Check that every page of a slab is in its page table and nothing
- * else is. */
+/** Check a slab against the pointers its caller holds: the counts are
+ * right, every pointer is the start of an object inside a page of the
+ * slab, and no pointer is held twice. */
 static bool
-slab_page_table_ok(const struct slab *sl)
+slab_check_live(const struct slab *sl, void **live, int nlive)
 {
-  const struct slab_page *page;
-  size_t n = 0;
+  struct slab_stats st;
+  size_t i, pages = 0;
+  int n, m;
 
-  if (!sl->aligned)
-    return sl->page_table == NULL;
-  for (page = sl->slabs; page; page = page->next, n++) {
-    if (!slab_page_known(sl, (uintptr_t) page))
-      return false;
+  for (i = 0; i < sl->page_table_size; i++) {
+    if (sl->page_table[i])
+      pages++;
   }
-  return n == sl->page_table_count;
+  if (pages != sl->page_table_count)
+    return false;
+  slab_describe(sl, &st);
+  if (st.allocated != nlive || (size_t) st.page_count != pages)
+    return false;
+  for (n = 0; n < nlive; n++) {
+    if ((uintptr_t) live[n] % sizeof(void *) != 0 ||
+        slab_find_page(sl, live[n]) == NULL)
+      return false;
+    for (m = n + 1; m < nlive; m++) {
+      if (live[n] == live[m])
+        return false;
+    }
+  }
+  return true;
 }
 
-TEST_GROUP(slab_free)
+/** Run one slab through filling, freeing and refilling pages. */
+static void
+slab_exercise(slab *sl, const char *name, int *success, int *failure)
 {
-  slab *a, *b;
-  void *objs[2000];
-  void *other, *heap, *hinted;
+  static void *live[1500];
+  int nlive = 0, ipp = sl->items_per_page, i, before;
+  struct slab_page *first;
+  char tname[80];
+
+  /* Fill exactly one page */
+  for (i = 0; i < ipp; i++)
+    live[nlive++] = slab_malloc(sl, NULL);
+  first = slab_find_page(sl, live[0]);
+  snprintf(tname, sizeof tname, "%s.fill", name);
+  TEST(tname, slab_check_live(sl, live, nlive) && sl->page_table_count == 1 &&
+                first && first->carved == ipp && first->nalloced == ipp);
+
+  /* Free every third object, then take as many again: they come back
+     from the free list, on the same page. */
+  for (i = 0, before = nlive, nlive = 0; i < before; i++) {
+    if (i % 3)
+      live[nlive++] = live[i];
+    else
+      slab_free(sl, live[i]);
+  }
+  snprintf(tname, sizeof tname, "%s.free", name);
+  TEST(tname, slab_check_live(sl, live, nlive) &&
+                first->nalloced == nlive && first->carved == ipp);
+  while (nlive < ipp)
+    live[nlive++] = slab_malloc(sl, NULL);
+  snprintf(tname, sizeof tname, "%s.refill", name);
+  TEST(tname, slab_check_live(sl, live, nlive) && sl->page_table_count == 1 &&
+                first->nalloced == ipp);
+
+  /* One more starts a second page, which has handed out only one */
+  live[nlive++] = slab_malloc(sl, NULL);
+  snprintf(tname, sizeof tname, "%s.newpage", name);
+  TEST(tname, slab_check_live(sl, live, nlive) && sl->page_table_count == 2 &&
+                slab_find_page(sl, live[nlive - 1])->carved == 1);
+
+  /* Mixed frees and allocations over several pages */
+  for (i = 0; i < 4000; i++) {
+    if (nlive > 0 && (i % 7 == 3 || nlive == 1400)) {
+      int k = (i * 37) % nlive;
+      slab_free(sl, live[k]);
+      live[k] = live[--nlive];
+    } else {
+      void *hint = nlive ? live[(i * 11) % nlive] : NULL;
+      live[nlive++] = slab_malloc(sl, hint);
+    }
+  }
+  snprintf(tname, sizeof tname, "%s.mixed", name);
+  TEST(tname, slab_check_live(sl, live, nlive));
+
+  /* Emptied pages are released */
+  while (nlive > 0)
+    slab_free(sl, live[--nlive]);
+  snprintf(tname, sizeof tname, "%s.empty", name);
+  TEST(tname, slab_check_live(sl, live, 0) && sl->page_table_count == 0);
+}
+
+/** Frees and hints of pointers that aren't objects of the slab are
+ * refused without reading the memory they point into. */
+static void
+slab_strays(slab *a, slab *b, const char *name, int *success, int *failure)
+{
+  void *mine, *other, *heap, *hinted;
   static char not_heap[64];
   struct slab_stats before, after;
-  int i;
+  char tname[80];
 
-  a = slab_create("test.slab.a", 40);
-  b = slab_create("test.slab.b", 40);
-  for (i = 0; i < 2000; i++)
-    objs[i] = slab_malloc(a, i ? objs[i - 1] : NULL);
-  TEST("slab_free.table.1", slab_page_table_ok(a));
-  for (i = 0; i < 2000; i += 2)
-    slab_free(a, objs[i]);
-  TEST("slab_free.table.2", slab_page_table_ok(a));
-
-  /* Frees of pointers that aren't from the slab are refused without
-     reading the memory they point into. */
+  mine = slab_malloc(a, NULL);
   other = slab_malloc(b, NULL);
   heap = malloc(40);
   slab_describe(a, &before);
   slab_free(a, other);
   slab_free(a, heap);
   slab_free(a, not_heap);
-  slab_free(a, (char *) a->slabs); /* A page's own header */
+  slab_free(a, (char *) mine - a->data_offset); /* A page's own header */
+  slab_free(a, (char *) mine + 8);              /* Inside an object */
+  slab_free(a, (char *) mine + a->item_size);   /* Never handed out */
   slab_describe(a, &after);
-  TEST("slab_free.stray.1", before.allocated == after.allocated &&
-                              before.freed == after.freed &&
-                              before.page_count == after.page_count);
+  snprintf(tname, sizeof tname, "%s.stray", name);
+  TEST(tname, before.allocated == after.allocated &&
+                before.freed == after.freed &&
+                before.page_count == after.page_count);
 
-  /* Hints from somewhere else are ignored the same way. */
   hinted = slab_malloc(a, heap);
-  TEST("slab_free.hint.1", hinted != NULL);
+  snprintf(tname, sizeof tname, "%s.hint.1", name);
+  TEST(tname, hinted != NULL);
   slab_free(a, hinted);
   hinted = slab_malloc(a, other);
-  TEST("slab_free.hint.2", hinted != NULL);
+  snprintf(tname, sizeof tname, "%s.hint.2", name);
+  TEST(tname, hinted != NULL);
   slab_free(a, hinted);
   free(heap);
-
-  for (i = 1; i < 2000; i += 2)
-    slab_free(a, objs[i]);
-  slab_describe(a, &after);
-  TEST("slab_free.table.3", slab_page_table_ok(a) && after.page_count == 0);
+  slab_free(a, mine);
   slab_free(b, other);
+  slab_describe(a, &after);
+  snprintf(tname, sizeof tname, "%s.released", name);
+  TEST(tname, after.page_count == 0);
+}
+
+TEST_GROUP(slab_free)
+{
+  slab *a, *b;
+  uintptr_t pgsize = mush_getpagesize();
+
+  TEST("slab_free.header", sizeof(struct slab_page) <= 32);
+
+  a = slab_create("test.slab.a", 40);
+  b = slab_create("test.slab.b", 40);
+  TEST("slab_free.mask", a->page_mask == ~(pgsize - 1));
+  TEST("slab_free.offset", a->data_offset % 16 == 0 &&
+                             (size_t) a->data_offset >= sizeof(struct slab_page));
+#ifndef SLAB_POISON
+  {
+    /* An object is zero the first time it is handed out, even when its
+       page is made of memory that was used before. */
+    unsigned char *z = slab_malloc(a, NULL);
+    bool zero = z != NULL;
+    int n;
+    if (z) {
+      memset(z, 0xFF, a->item_size);
+      slab_free(a, z); /* The page is empty now and goes back to malloc */
+      z = slab_malloc(a, NULL);
+      for (n = 0; z && n < a->item_size; n++)
+        if (z[n])
+          zero = false;
+      slab_free(a, z);
+    }
+    TEST("slab_free.zeroed", zero);
+  }
+#endif
+  slab_exercise(a, "slab_free.aligned", success, failure);
+  slab_strays(a, b, "slab_free.aligned", success, failure);
+
+  /* The same with pages found by searching, as when posix_memalign()
+     is missing */
+  a->aligned = false;
+  b->aligned = false;
+  slab_exercise(a, "slab_free.unaligned", success, failure);
+  slab_strays(a, b, "slab_free.unaligned", success, failure);
   slab_destroy(a);
   slab_destroy(b);
+
+  /* Best fit takes the other paths through slab_malloc() */
+  a = slab_create("test.slab.d", 40);
+  slab_set_opt(a, SLAB_ALLOC_BEST_FIT, 1);
+  slab_exercise(a, "slab_free.bestfit", success, failure);
+  slab_destroy(a);
+  /* A slab told to keep a page keeps its only page when it empties, and
+     the page starts over */
+  a = slab_create("test.slab.e", 40);
+  slab_set_opt(a, SLAB_ALWAYS_KEEP_A_PAGE, 1);
+  {
+    void *p = slab_malloc(a, NULL);
+    void *q;
+    slab_free(a, p);
+    TEST("slab_free.keep.1", a->page_table_count == 1 && a->avail &&
+                               a->avail->carved == 0 && a->avail->nalloced == 0);
+    q = slab_malloc(a, NULL);
+    TEST("slab_free.keep.2", q == p && a->page_table_count == 1);
+    slab_free(a, q);
+  }
+  slab_destroy(a);
+  /* Odd sizes round up to a multiple of a pointer */
+  a = slab_create("test.slab.c", 9);
+  TEST("slab_free.roundup", a->item_size == 2 * sizeof(void *));
+  slab_exercise(a, "slab_free.small", success, failure);
+  slab_destroy(a);
 }

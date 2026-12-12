@@ -97,6 +97,119 @@ extern dbref report_dbref;
  */
 #define SEMAPHORE_FLAGS (AF_LOCKED | AF_PRIVATE | AF_NOCOPY | AF_NODUMP)
 
+/* The wait queue (qwait) is a list sorted by wait_until. To add to it
+ * without walking the list, we keep an index with one record for each
+ * distinct wait_until time in the list, pointing at the last entry with
+ * that time. The index is an array sorted latest time first, so the
+ * records for the entries that are due soonest - the ones most often
+ * added and removed - are at the end, where that is cheap.
+ *
+ * Everything that links or unlinks a qwait entry has to go through
+ * wait_link() and wait_unlink() to keep the index in step with the list.
+ */
+struct wait_bucket {
+  time_t when; /**< wait_until time shared by this record's entries */
+  MQUE *tail;  /**< The last entry in qwait with that time */
+  int count;   /**< How many entries in qwait have that time */
+};
+static struct wait_bucket *wait_index = NULL;
+static int wait_index_len = 0;
+static int wait_index_size = 0;
+
+/** Find where a time is, or belongs, in the wait queue index.
+ * \param when the time to look for
+ * \return position of the first record with a time of when or earlier
+ */
+static int
+wait_index_find(time_t when)
+{
+  int low = 0, high = wait_index_len;
+
+  while (low < high) {
+    int mid = low + (high - low) / 2;
+    if (wait_index[mid].when > when)
+      low = mid + 1;
+    else
+      high = mid;
+  }
+  return low;
+}
+
+/** Add a queue entry to the wait queue, after any entries that are
+ * already waiting until the same time.
+ * \param entry the queue entry, with wait_until set
+ */
+static void
+wait_link(MQUE *entry)
+{
+  MQUE *after;
+  int i = wait_index_find(entry->wait_until);
+
+  if (i < wait_index_len && wait_index[i].when == entry->wait_until) {
+    after = wait_index[i].tail;
+    wait_index[i].tail = entry;
+    wait_index[i].count += 1;
+  } else {
+    if (wait_index_len == wait_index_size) {
+      wait_index_size = wait_index_size ? wait_index_size * 2 : 64;
+      wait_index = realloc(wait_index, wait_index_size * sizeof *wait_index);
+      if (!wait_index)
+        mush_panic("Unable to allocate memory for the wait queue index");
+    }
+    memmove(wait_index + i + 1, wait_index + i,
+            (wait_index_len - i) * sizeof *wait_index);
+    wait_index_len += 1;
+    wait_index[i].when = entry->wait_until;
+    wait_index[i].tail = entry;
+    wait_index[i].count = 1;
+    /* The next record, if there is one, is for the latest time that's
+       earlier than ours. We go after the last of its entries. */
+    after = (i + 1 < wait_index_len) ? wait_index[i + 1].tail : NULL;
+  }
+
+  if (after) {
+    entry->next = after->next;
+    after->next = entry;
+  } else {
+    entry->next = qwait;
+    qwait = entry;
+  }
+}
+
+/** Remove a queue entry from the wait queue. Its wait_until must not
+ * have been changed since it was added. The entry's next pointer is
+ * left alone.
+ * \param entry the queue entry to remove
+ * \param trail the entry before it in qwait, or NULL if it's the first
+ */
+static void
+wait_unlink(MQUE *entry, MQUE *trail)
+{
+  int i = wait_index_find(entry->wait_until);
+
+  if (trail)
+    trail->next = entry->next;
+  else
+    qwait = entry->next;
+
+  if (i >= wait_index_len || wait_index[i].when != entry->wait_until) {
+    /* Shouldn't happen */
+    do_rawlog(LT_ERR, "Wait queue index has no record for pid %u",
+              (unsigned int) entry->pid);
+    return;
+  }
+
+  wait_index[i].count -= 1;
+  if (wait_index[i].count == 0) {
+    memmove(wait_index + i, wait_index + i + 1,
+            (wait_index_len - i - 1) * sizeof *wait_index);
+    wait_index_len -= 1;
+  } else if (wait_index[i].tail == entry) {
+    /* There are others with the same time, so trail is one of them */
+    wait_index[i].tail = trail;
+  }
+}
+
 /** Queue initializtion function. Must be called before anything
  * is added to the queue.
  */
@@ -931,17 +1044,7 @@ wait_que(dbref executor, int waittill, char *command, dbref enactor, dbref sem,
   tmp->semaphore_obj = sem;
   if (sem == NOTHING) {
     /* No semaphore, put on normal wait queue, sorted by time */
-    MQUE *point, *trail = NULL;
-
-    for (point = qwait; point && (point->wait_until <= tmp->wait_until);
-         point = point->next)
-      trail = point;
-
-    tmp->next = point;
-    if (trail != NULL)
-      trail->next = tmp;
-    else
-      qwait = tmp;
+    wait_link(tmp);
   } else {
 
     /* Put it on the end of the semaphore queue */
@@ -1009,7 +1112,7 @@ queue_update(void)
   /* check regular @wait queue */
   while (qwait && qwait->wait_until <= mudtime) {
     point = qwait;
-    qwait = point->next;
+    wait_unlink(point, NULL);
     point->next = NULL;
     point->wait_until = 0;
     if (qlast) {
@@ -1669,6 +1772,17 @@ do_waitpid(dbref player, const char *pidstr, const char *timestr, bool until)
     return;
   }
 
+  /* Take it out of the wait queue, if that's where it is, before its
+     time changes. */
+  found = false;
+  for (tmp = qwait, last = NULL; tmp; last = tmp, tmp = tmp->next) {
+    if (tmp == q) {
+      wait_unlink(q, last);
+      found = true;
+      break;
+    }
+  }
+
   if (until) {
     int when;
 
@@ -1694,42 +1808,9 @@ do_waitpid(dbref player, const char *pidstr, const char *timestr, bool until)
       q->wait_until = 0;
   }
 
-  /* Now adjust it in the wait queue. Not a clever approach, but I
-     wrote it at 3 am and clever was not an option. */
-  found = false;
-  for (tmp = qwait, last = NULL; tmp; last = tmp, tmp = tmp->next) {
-    if (tmp == q) {
-      if (last)
-        last->next = q->next;
-      else
-        qwait = qwait->next;
-      found = true;
-      break;
-    }
-  }
-  if (found) {
-    found = false;
-    for (tmp = qwait, last = NULL; tmp; last = tmp, tmp = tmp->next) {
-      if (tmp->wait_until > q->wait_until) {
-        if (last) {
-          last->next = q;
-          q->next = tmp;
-        } else {
-          q->next = qwait;
-          qwait = q;
-        }
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      if (last)
-        last->next = q;
-      else
-        qwait = q;
-      q->next = NULL;
-    }
-  }
+  /* And put it back where it now belongs. */
+  if (found)
+    wait_link(q);
 
   notify_format(player, T("Queue entry with pid %u updated."),
                 (unsigned int) pid);
@@ -2189,10 +2270,8 @@ do_halt(dbref owner, const char *ncom, dbref victim)
     if (((point->executor == player) || (GoodObject(point->executor) && (Owner(point->executor) == player)))) {
       num--;
       giveto(player, QUEUE_COST);
-      if (trail)
-        trail->next = next = point->next;
-      else
-        qwait = next = point->next;
+      next = point->next;
+      wait_unlink(point, trail);
       free_qentry(point);
     } else {
       next = (trail = point)->next;
@@ -2459,6 +2538,7 @@ shutdown_queues(void)
   shutdown_a_queue(&qfirst, &qlast);
   shutdown_a_queue(&qsemfirst, &qsemlast);
   shutdown_a_queue(&qwait, NULL);
+  wait_index_len = 0;
 }
 
 static void

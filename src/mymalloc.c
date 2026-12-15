@@ -854,10 +854,19 @@ slab_check_live(const struct slab *sl, void **live, int nlive)
 static void
 slab_exercise(slab *sl, const char *name, int *success, int *failure)
 {
-  static void *live[1500];
+  void **live;
   int nlive = 0, ipp = sl->items_per_page, i, before;
+  /* At most this many objects are live at once. 1400 spans several
+     pages at 4k and 16k; a page larger than that holds more objects. */
+  int cap = ipp + 1 > 1400 ? ipp + 1 : 1400;
   struct slab_page *first;
   char tname[80];
+
+  live = mush_calloc(cap, sizeof *live, "test.slab.live");
+  snprintf(tname, sizeof tname, "%s.alloc", name);
+  TEST(tname, live != NULL);
+  if (!live)
+    return;
 
   /* Fill exactly one page */
   for (i = 0; i < ipp; i++)
@@ -892,7 +901,7 @@ slab_exercise(slab *sl, const char *name, int *success, int *failure)
 
   /* Mixed frees and allocations over several pages */
   for (i = 0; i < 4000; i++) {
-    if (nlive > 0 && (i % 7 == 3 || nlive == 1400)) {
+    if (nlive > 0 && (i % 7 == 3 || nlive >= cap)) {
       int k = (i * 37) % nlive;
       slab_free(sl, live[k]);
       live[k] = live[--nlive];
@@ -909,6 +918,7 @@ slab_exercise(slab *sl, const char *name, int *success, int *failure)
     slab_free(sl, live[--nlive]);
   snprintf(tname, sizeof tname, "%s.empty", name);
   TEST(tname, slab_check_live(sl, live, 0) && sl->page_table_count == 0);
+  mush_free(live, "test.slab.live");
 }
 
 /** Frees and hints of pointers that aren't objects of the slab are

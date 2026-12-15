@@ -43,6 +43,12 @@ Fixes
 * Fixed a buffer overflow in `align()` and `lalign()`. [TK]
 * Fixed a potential use-after-free in `@halt/pid`. [TK]
 
+Softcode
+--------
+* `@http` now supports all other HTTP Verbs. Patch by Mercutio.
+* `@http` now stores information on overflow into a register. Patch by Mercutio.
+* `@http` now allows setting any HTTP headers with a new argument. Patch by Mercutio.
+
 Version 1.8.8 patchlevel 0 Apr 20 2020
 ======================================
 

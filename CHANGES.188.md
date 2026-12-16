@@ -29,6 +29,7 @@ Minor changes
 * New `--version` option to the netmush binary to display the version and exit. [SW]
 * The slab allocator no longer searches its list of pages on every allocation and free, which made the command queue slower the more entries were waiting in it. Patch by cameronurnes.
 * Queueing a command no longer runs two SQL statements to keep count of the object's queue entries. Patch by cameronurnes.
+* Adding a `@wait` no longer walks the wait queue to find its place. Patch by cameronurnes.
 
 Fixes
 -----

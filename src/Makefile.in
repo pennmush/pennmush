@@ -676,6 +676,7 @@ cque.o: ../hdrs/log.h
 cque.o: ../hdrs/bufferq.h
 cque.o: ../hdrs/match.h
 cque.o: ../hdrs/mymalloc.h
+cque.o: ../hdrs/tests.h
 cque.o: ../hdrs/parse.h
 cque.o: ../hdrs/mushsql.h
 cque.o: ../hdrs/sqlite3.h

@@ -146,6 +146,8 @@ char *text_compress(char const *) __attribute_malloc__;
   0x8000 /**< Show DEBUG info for queue if on an object %# can see debug from  \
             (queued via %-prefix) */
 #define QUEUE_EVENT 0x10000 /**< Action list queued by the Event system */
+#define QUEUE_REFUNDED                                                         \
+  0x20000 /**< Deposit already refunded and queue count decremented */
 
 #define QUEUE_RECURSE (QUEUE_INPLACE | QUEUE_NO_BREAKS | QUEUE_PRESERVE_QREG)
 

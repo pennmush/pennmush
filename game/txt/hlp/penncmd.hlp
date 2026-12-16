@@ -1558,6 +1558,8 @@ See also: grep(), wildgrep(), regrep(), WILDCARDS
 
   @halt/pid will cancel a single queue entry with the given pid (the number in parenthesis before it in @ps). You must control the object that queued the command or have the halt power to do this.
 
+  Halted queue entries have their queue deposit refunded.
+
   @halt/all is a synonym for @allhalt, and is a wizard-only command which halts all objects in the game in an effort to free up the queue.
   
 See also: @wait, @ps, SEMAPHORES, @drain, @notify

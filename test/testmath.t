@@ -85,11 +85,27 @@ test('floordiv.1', $god, 'think floordiv(13,4)', '^3');
 test('floordiv.2', $god, 'think floordiv(-13,4)', '^-4');
 test('floordiv.3', $god, 'think floordiv(13,-4)', '^-4');
 test('floordiv.4', $god, 'think floordiv(-13,-4)', '^3');
+test('floordiv.5', $god, 'think floordiv(-9223372036854775808,2)', '^-4611686018427387904$');
+test('floordiv.6', $god, 'think floordiv(-9223372036854775808,3)', '^-3074457345618258603$');
+test('floordiv.7', $god, 'think floordiv(-9223372036854775808,-2)', '^4611686018427387904$');
+test('floordiv.8', $god, 'think floordiv(-9223372036854775808,-1)', '^#-1 DOMAIN ERROR$');
+test('floordiv.9', $god, 'think floordiv(5,-9223372036854775808)', '^-1$');
+test('floordiv.10', $god, 'think floordiv(-5,-9223372036854775808)', '^0$');
+test('floordiv.11', $god, 'think floordiv(-9223372036854775808,-9223372036854775808)', '^1$');
+test('floordiv.13', $god, 'think floordiv(-9223372036854775807,2)', '^-4611686018427387904$');
+test('floordiv.12', $god, 'think floordiv(9223372036854775807,-9223372036854775808)', '^-1$');
 
 test('mod.1', $god, 'think modulo(13,4)', '^1');
 test('mod.2', $god, 'think modulo(-13,4)', '^3');
 test('mod.3', $god, 'think modulo(13,-4)', '^-3');
 test('mod.4', $god, 'think modulo(-13,-4)', '^-1');
+test('mod.5', $god, 'think modulo(-9223372036854775808,3)', '^1$');
+test('mod.6', $god, 'think modulo(-9223372036854775808,-3)', '^-2$');
+test('mod.7', $god, 'think modulo(5,-9223372036854775808)', '^-9223372036854775803$');
+test('mod.8', $god, 'think modulo(-5,-9223372036854775808)', '^-5$');
+test('mod.9', $god, 'think modulo(-9223372036854775808,-9223372036854775808)', '^0$');
+test('mod.10', $god, 'think modulo(9223372036854775807,-9223372036854775808)', '^-1$');
+test('mod.11', $god, 'think modulo(-9223372036854775808,-1)', '^#-1 DOMAIN ERROR$');
 
 test('remainder.1', $god, 'think remainder(13,4)', '^1');
 test('remainder.2', $god, 'think remainder(-13,4)', '^-1');

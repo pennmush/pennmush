@@ -2090,10 +2090,6 @@ FUNCTION(fun_align)
     safe_str(T("#-1 NOT ENOUGH COLUMNS FOR ALIGN"), buff, bp);
     return;
   }
-  if (ncols > MAX_COLS) {
-    safe_str(T("#-1 TOO MANY COLUMNS FOR ALIGN"), buff, bp);
-    return;
-  }
   if (strcmp(called_as, "LALIGN")) {
     /* each column is a separate arg */
     if (nargs < (ncols + 1) || nargs > (ncols + 4)) {

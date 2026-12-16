@@ -78,7 +78,7 @@ Continued in help @config cosmetic2
   exit_cost=<number>: How many pennies it costs to create an exit.
   link_cost=<number>: How many pennies it costs to use @link.
   room_cost=<number>: How many pennies it costs to @dig a room.
-  queue_cost=<number>: How many pennies it costs to queue a command. Refunded when the command executes.
+  queue_cost=<number>: How many pennies it costs to queue a command. Refunded when the command executes or is halted.
   quota_cost=<number>: How much @quota goes down by for each object.
   find_cost=<number>: How many pennies it costs to use @search, @find, @entrances, and their function versions.
 & @config db

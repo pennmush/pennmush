@@ -1301,6 +1301,7 @@ do_entry(MQUE *entry, int include_recurses)
   if (!(entry->queue_type & (QUEUE_SOCKET | QUEUE_INPLACE))) {
     giveto(executor, QUEUE_COST);
     add_to(executor, -1);
+    entry->queue_type |= QUEUE_REFUNDED;
   }
 
   if (!IsPlayer(executor) && Halted(executor))
@@ -2041,7 +2042,9 @@ FUNCTION(fun_lpids)
   }
   if (qmask & LPIDS_WAIT) {
     for (tmp = qwait; tmp; tmp = tmp->next) {
-      if (GoodObject(player) && GoodObject(tmp->executor) &&
+      if (!GoodObject(tmp->executor))
+        continue; /* Halted */
+      if (GoodObject(player) &&
           ((qmask & LPIDS_INDEPENDENT) ? (tmp->executor != player)
                                        : !Owns(tmp->executor, player))) {
         continue;
@@ -2054,7 +2057,9 @@ FUNCTION(fun_lpids)
   }
   if (qmask & LPIDS_SEMAPHORE) {
     for (tmp = qsemfirst; tmp; tmp = tmp->next) {
-      if (GoodObject(player) && GoodObject(tmp->executor) &&
+      if (!GoodObject(tmp->executor))
+        continue; /* Halted */
+      if (GoodObject(player) &&
           ((qmask & LPIDS_INDEPENDENT) ? (tmp->executor != player)
                                        : !Owns(tmp->executor, player)))
         continue;
@@ -2449,6 +2454,11 @@ do_haltpid(dbref player, const char *arg1)
   }
 
   victim = q->executor;
+  if (!GoodObject(victim)) {
+    /* Already halted */
+    notify(player, T("That is not a valid pid!"));
+    return;
+  }
   if (!controls(player, victim) && !HaltAny(player)) {
     notify(player, T("Permission denied."));
     return;
@@ -2459,6 +2469,13 @@ do_haltpid(dbref player, const char *arg1)
      turn comes up (Or show it in @ps, etc.).  Exception is for
      semaphores, which otherwise might wait forever. */
   q->executor = NOTHING;
+  /* A halted entry is discarded without a refund when its turn comes, so
+   * refund the deposit and drop it from the queue count now, as @halt does.
+   * An entry that is running (and so halting itself) was refunded already. */
+  if (!(q->queue_type & (QUEUE_SOCKET | QUEUE_INPLACE | QUEUE_REFUNDED))) {
+    giveto(victim, QUEUE_COST);
+    add_to(victim, -1);
+  }
   if (q->semaphore_attr) {
     MQUE *last = NULL, *tmp;
     bool found = false;
@@ -2480,7 +2497,6 @@ do_haltpid(dbref player, const char *arg1)
      * to the normal queue (with semaphore_attr still set), where being flagged
      * as halted is enough for it to be discarded safely. */
     if (found) {
-      giveto(victim, QUEUE_COST);
       add_to_sem(q->semaphore_obj, -1, q->semaphore_attr);
       free_qentry(q);
     }

@@ -181,10 +181,21 @@ safe_hash_byname(const char *algo, const char *plaintext, int len, char *buff,
                 algo);
     return 1;
   }
+  /* With OpenSSL 3, legacy algorithms such as md4 are still found by name
+   * but fail to initialize unless the legacy provider is loaded. */
   ctx = EVP_MD_CTX_create();
-  EVP_DigestInit(ctx, md);
-  EVP_DigestUpdate(ctx, plaintext, len);
-  EVP_DigestFinal(ctx, hash, &rlen);
+  if (!ctx || !EVP_DigestInit_ex(ctx, md, NULL) ||
+      !EVP_DigestUpdate(ctx, plaintext, len) ||
+      !EVP_DigestFinal_ex(ctx, hash, &rlen)) {
+    if (ctx)
+      EVP_MD_CTX_destroy(ctx);
+    if (inplace_err)
+      safe_str(T("#-1 UNSUPPORTED DIGEST TYPE"), buff, bp);
+    else
+      do_rawlog(LT_ERR, "safe_hash_byname: Unable to use hash function: %s",
+                algo);
+    return 1;
+  }
   EVP_MD_CTX_destroy(ctx);
 
   return safe_hexstr(hash, rlen, buff, bp);

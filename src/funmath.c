@@ -2159,6 +2159,7 @@ MATH_FUNC(math_floordiv)
 {
   /* Division taking the floor, to match modulo */
   IVAL divresult;
+  lldiv_t q;
   int n;
 
   if (nptr < 1) {
@@ -2190,17 +2191,13 @@ MATH_FUNC(math_floordiv)
       return;
     }
 
-    if (divresult < 0) {
-      if (temp < 0)
-        divresult = -divresult / -temp;
-      else
-        divresult = -((-divresult + temp - 1) / temp);
-    } else {
-      if (temp < 0)
-        divresult = -((divresult - temp - 1) / -temp);
-      else
-        divresult = divresult / temp;
-    }
+    /* lldiv() truncates toward zero; round toward negative infinity
+     * instead. Doing it this way never negates an operand, which would
+     * overflow for INT64_MIN. */
+    q = lldiv(divresult, temp);
+    divresult = q.quot;
+    if (q.rem != 0 && ((q.rem < 0) != (temp < 0)))
+      divresult--;
   }
   safe_integer(divresult, buff, bp);
 }
@@ -2244,6 +2241,7 @@ MATH_FUNC(math_modulo)
 {
   /* Modulo */
   IVAL divresult;
+  lldiv_t r;
   int n;
 
   if (nptr < 1) {
@@ -2275,17 +2273,13 @@ MATH_FUNC(math_modulo)
       return;
     }
 
-    if (divresult < 0) {
-      if (temp < 0)
-        divresult = -(-divresult % -temp);
-      else
-        divresult = (temp - (-divresult % temp)) % temp;
-    } else {
-      if (temp < 0)
-        divresult = -((-temp - (divresult % -temp)) % -temp);
-      else
-        divresult = divresult % temp;
-    }
+    /* The result takes the sign of the divisor. Adjust the truncated
+     * remainder from lldiv() rather than negating an operand, which would
+     * overflow for INT64_MIN. */
+    r = lldiv(divresult, temp);
+    divresult = r.rem;
+    if (divresult != 0 && ((divresult < 0) != (temp < 0)))
+      divresult += temp;
   }
   safe_integer(divresult, buff, bp);
 }

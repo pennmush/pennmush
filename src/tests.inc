@@ -22,6 +22,7 @@ void test_remove_trailing_whitespace(int *, int *);
 void test_sanitize_utf8(int *, int *);
 void test_seek_char(int *, int *);
 void test_skip_space(int *, int *);
+void test_slab_free(int *, int *);
 void test_strccat(int *, int *);
 void test_strchr_unescaped(int *, int *);
 void test_string_prefix(int *, int *);
@@ -65,6 +66,7 @@ static struct test_record tests[] = {
 {"sanitize_utf8", test_sanitize_utf8, "||", TEST_NOT_RUN},
 {"seek_char", test_seek_char, "||", TEST_NOT_RUN},
 {"skip_space", test_skip_space, "||", TEST_NOT_RUN},
+{"slab_free", test_slab_free, "||", TEST_NOT_RUN},
 {"strccat", test_strccat, "||", TEST_NOT_RUN},
 {"strchr_unescaped", test_strchr_unescaped, "||", TEST_NOT_RUN},
 {"string_prefix", test_string_prefix, "||", TEST_NOT_RUN},

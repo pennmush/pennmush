@@ -1558,6 +1558,8 @@ cnf_add_function(const char *name, const char *opts)
     fp->where.ufun = mush_malloc(sizeof(USERFN_ENTRY), "userfn");
     fp->minargs = 0;
     fp->maxargs = MAX_STACK_ARGS;
+    fp->flags = 0;
+    fp->clone_template = NULL;
     hashadd(ucname, fp, &htab_user_function);
     add_private_vocab(ucname, "FUNCTIONS");
   }
@@ -1724,6 +1726,7 @@ do_function(dbref player, const char *name, char **argv, int preserve)
       fp->flags = 0;
     if (preserve)
       fp->flags |= FN_LOCALIZE;
+    fp->clone_template = NULL;
     hashadd(ucname, fp, &htab_user_function);
     add_private_vocab(ucname, "FUNCTIONS");
 

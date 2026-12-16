@@ -1007,7 +1007,7 @@ Continued in 'help queue2'.
   
   'queue_chunk' controls how many commands PennMUSH runs before checking again for incoming socket commands or connections.
   
-  It costs a certain number of pennies to queue an action list; the exact amount is set in the 'queue_cost' @config option. These pennies are returned after the action list is run. Sometimes, you'll lose a penny when queueing a command; the chance of this happening is controlled by the 'queue_loss' option.
+  It costs a certain number of pennies to queue an action list; the exact amount is set in the 'queue_cost' @config option. These pennies are returned after the action list is run, or if it is halted or drained. Sometimes, you'll lose a penny when queueing a command; the chance of this happening is controlled by the 'queue_loss' option.
   
 See also: @ps, LOOPING, ACTION LISTS
 & QUOTAS

@@ -46,6 +46,7 @@ Fixes
 * Fixed a potential use-after-free in `@halt/pid`. [TK]
 * `floordiv()` and `modulo()` could give wrong results for arguments near the 64-bit integer limits. [MT]
 * `@halt/pid` did not refund the queue deposit or reduce the object's queue count, so halting enough entries made it a runaway object. [MT]
+* Help for `@halt`, `queue_cost` and the queue now notes that halted entries are refunded. [MT]
 * `lpids()` listed halted queue entries, including other players'. [MT]
 * `digest()` returned uninitialized memory instead of an error for algorithms that OpenSSL 3 does not enable by default, such as md4 and whirlpool. [MT]
 

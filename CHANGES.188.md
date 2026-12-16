@@ -28,6 +28,7 @@ Minor changes
 * PCRE updated to 10.43 [SW]
 * New `--version` option to the netmush binary to display the version and exit. [SW]
 * The slab allocator no longer searches its list of pages on every allocation and free, which made the command queue slower the more entries were waiting in it. Patch by cameronurnes.
+* Queueing a command no longer runs two SQL statements to keep count of the object's queue entries. Patch by cameronurnes.
 
 Fixes
 -----

@@ -209,6 +209,7 @@ void run_http_command(dbref player, int port, char *method,
 void dequeue_semaphores(dbref thing, char const *aname, int count, int all,
                         int drain);
 void shutdown_queues(void);
+void queue_count_clear(dbref thing);
 
 /* From create.c */
 dbref do_dig(dbref player, const char *name, char **argv, int tport,

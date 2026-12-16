@@ -164,43 +164,60 @@ add_to_generic(dbref player, int am, const char *name, uint32_t flags)
   return num;
 }
 
-/** Wrapper for add_to_generic() to incremement a player's QUEUE attribute.
- * \param player object whose QUEUE should be incremented
- * \param am amount to increment the QUEUE by
- * \retval new value of QUEUE
+/** The number of queue entries each object has, indexed by dbref. The
+ * queue limit is checked against this for every entry that's queued, so
+ * it has to be cheap to update.
+ */
+static int *queue_counts = NULL;
+static int queue_counts_size = 0;
+
+/** Add to an object's count of queue entries.
+ * \param player object whose count should be changed (or, with
+ * QUEUE_PER_OWNER, the object whose owner's count should be)
+ * \param am amount to add to the count
+ * \return the new count, or -1 if there's no such object
  */
 static int
 add_to(dbref player, int am)
 {
-  sqlite3 *sqldb;
-  sqlite3_stmt *adder;
-  int status;
-  int newam = -1;
+  if (!GoodObject(player))
+    return -1;
 
   if (QUEUE_PER_OWNER) {
     player = Owner(player);
   }
 
-  sqldb = get_shared_db();
-  adder = prepare_statement(
-    sqldb, "UPDATE objects SET queue = queue + ? WHERE dbref = ? RETURNING queue",
-    "queue.add");
-  sqlite3_bind_int(adder, 1, am);
-  sqlite3_bind_int(adder, 2, player);
+  if (!RealGoodObject(player))
+    return -1;
 
-  do {
-    status = sqlite3_step(adder);
-    if (status == SQLITE_ROW) {
-      newam = sqlite3_column_int(adder, 0);
+  if (player >= queue_counts_size) {
+    int size = db_top + 256;
+    int *counts =
+      mush_realloc(queue_counts, size * sizeof *counts, "queue.counts");
+    if (!counts) {
+      do_rawlog(LT_ERR, "Unable to allocate memory to count the queue of #%d",
+                player);
+      return -1;
     }
-  } while (status == SQLITE_ROW || is_busy_status(status));
-  if (status != SQLITE_DONE) {
-    do_rawlog(LT_ERR, "Unable to update queue for #%d: %s", player,
-              sqlite3_errstr(status));
-    newam = -1;
+    memset(counts + queue_counts_size, 0,
+           (size - queue_counts_size) * sizeof *counts);
+    queue_counts = counts;
+    queue_counts_size = size;
   }
-  sqlite3_reset(adder);
-  return newam;
+
+  queue_counts[player] += am;
+  return queue_counts[player];
+}
+
+/** Forget an object's count of queue entries. Called when an object is
+ * destroyed, so whatever gets its dbref next starts from nothing.
+ * \param thing the object.
+ */
+void
+queue_count_clear(dbref thing)
+{
+  if (thing >= 0 && thing < queue_counts_size)
+    queue_counts[thing] = 0;
 }
 
 /** Wrapper for add_to_generic() to incrememnt an attribute when a

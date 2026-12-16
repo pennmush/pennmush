@@ -2583,8 +2583,7 @@ static void
 init_objdata()
 {
   const char *create_query =
-    "CREATE TABLE objects(dbref INTEGER NOT NULL PRIMARY KEY, queue INTEGER "
-    "NOT NULL DEFAULT 0);"
+    "CREATE TABLE objects(dbref INTEGER NOT NULL PRIMARY KEY);"
     "CREATE TABLE objdata(dbref INTEGER NOT NULL, key TEXT NOT NULL, ptr "
     "INTEGER, PRIMARY KEY (dbref, key), FOREIGN KEY(dbref) REFERENCES "
     "objects(dbref) ON DELETE CASCADE) WITHOUT ROWID;";

@@ -757,6 +757,8 @@ free_object(dbref thing)
   Home(thing) = NOTHING;
   CreTime(thing) = 0; /* Prevents it from matching objids */
 
+  queue_count_clear(thing);
+
   {
     sqlite3 *sqldb;
     sqlite3_stmt *deleter;

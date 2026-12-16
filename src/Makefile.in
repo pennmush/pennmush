@@ -1701,6 +1701,7 @@ mymalloc.o: ../config.h
 mymalloc.o: ../confmagic.h
 mymalloc.o: ../options.h
 mymalloc.o: ../hdrs/mymalloc.h
+mymalloc.o: ../hdrs/tests.h
 mymalloc.o: ../hdrs/compile.h
 mymalloc.o: ../hdrs/mushtype.h
 mymalloc.o: ../hdrs/copyrite.h
